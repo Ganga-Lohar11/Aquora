@@ -2,8 +2,7 @@ import crypto from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import type { Request, Response, NextFunction } from 'express';
-import type { DatabaseSync } from 'node:sqlite';
-import { getDb, type UserRow } from '../db/database.ts';
+import { getDb, type SqliteDb, type UserRow } from '../db/database.ts';
 
 const EPHEMERAL_RUNTIME_SECRET = crypto.randomBytes(32).toString('hex');
 
@@ -61,7 +60,7 @@ export function sanitizeUser(user: UserRow) {
   };
 }
 
-export function requireAuth(dbOverride?: DatabaseSync) {
+export function requireAuth(dbOverride?: SqliteDb) {
   return (req: AuthenticatedRequest, res: Response, next: NextFunction): void => {
     const authHeader = req.headers.authorization;
     if (!authHeader || !authHeader.startsWith('Bearer ')) {

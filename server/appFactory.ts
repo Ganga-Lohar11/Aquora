@@ -3,8 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import multer from 'multer';
-import type { DatabaseSync } from 'node:sqlite';
-import { getDataDirs, initDatabase, type DatasetRow, type UserRow } from './db/database.ts';
+import { getDataDirs, initDatabase, type DatasetRow, type SqliteDb, type UserRow } from './db/database.ts';
 import { hashPassword, requireAuth, sanitizeUser, signToken, verifyPassword, type AuthenticatedRequest } from './core/auth.ts';
 import { ensureSampleDatasets } from './data/seedSamples.ts';
 import {
@@ -35,7 +34,7 @@ function safeSlug(raw: string): string {
   return raw.replace(/[^a-zA-Z0-9._-]+/g, '_').slice(0, 64) || 'dataset';
 }
 
-function getColumnMappings(db: DatabaseSync, datasetId: number): ColumnMappingInfo[] {
+function getColumnMappings(db: SqliteDb, datasetId: number): ColumnMappingInfo[] {
   const rows = db
     .prepare('SELECT * FROM column_mappings WHERE dataset_id = ? ORDER BY id ASC')
     .all(datasetId) as Array<{
@@ -59,7 +58,7 @@ function getColumnMappings(db: DatabaseSync, datasetId: number): ColumnMappingIn
   }));
 }
 
-function getActiveOrOwnedDataset(db: DatabaseSync, userId: number, datasetId?: number): DatasetRow | null {
+function getActiveOrOwnedDataset(db: SqliteDb, userId: number, datasetId?: number): DatasetRow | null {
   if (datasetId && Number.isFinite(datasetId)) {
     const row = db
       .prepare('SELECT * FROM datasets WHERE id = ? AND user_id = ?')
@@ -77,7 +76,7 @@ function getActiveOrOwnedDataset(db: DatabaseSync, userId: number, datasetId?: n
 }
 
 export function ingestCsvIntoDatabase(
-  db: DatabaseSync,
+  db: SqliteDb,
   userId: number,
   name: string,
   originalFilename: string,
@@ -154,7 +153,7 @@ export function ingestCsvIntoDatabase(
   return db.prepare('SELECT * FROM datasets WHERE id = ?').get(datasetId) as unknown as DatasetRow;
 }
 
-export function createApiApp(dbOverride?: DatabaseSync) {
+export function createApiApp(dbOverride?: SqliteDb) {
   const db = dbOverride ?? initDatabase();
   const samples = ensureSampleDatasets();
   const app = express();

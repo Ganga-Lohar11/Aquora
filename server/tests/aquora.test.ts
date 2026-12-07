@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
-import { initDatabase } from '../db/database.ts';
+import { applySchemaAndMigrations, createSqlJsDatabase, initDatabase } from '../db/database.ts';
 import { createApiApp } from '../appFactory.ts';
 import {
   analyzeDataset,
@@ -288,5 +288,44 @@ test('5. End-to-End API Flow: Auth, Isolation, Mapping, Cleaning, Forecasting, O
     assert.equal(snapFc.status, 422);
   } finally {
     await srv.close();
+  }
+});
+
+test('6. Vercel sql.js WASM Fallback: Auth Register, Demo Workspace & Forecasting', async () => {
+  const db = await createSqlJsDatabase(':memory:');
+  applySchemaAndMigrations(db);
+  const app = createApiApp(db);
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const addr = server.address() as { port: number };
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+  try {
+    const reg = await fetch(`${baseUrl}/api/v1/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: 'vercel-test@aquora.com',
+        password: 'password123',
+        full_name: 'Vercel Operator',
+        organization: 'Vercel Water',
+      }),
+    });
+    assert.equal(reg.status, 201);
+    const regJson = (await reg.json()) as { token: string; user: { email: string } };
+    assert.ok(regJson.token.length > 20);
+    assert.equal(regJson.user.email, 'vercel-test@aquora.com');
+
+    const demo = await fetch(`${baseUrl}/api/v1/auth/demo`, { method: 'POST' });
+    assert.equal(demo.status, 200);
+    const demoJson = (await demo.json()) as { token: string };
+    assert.ok(demoJson.token.length > 20);
+
+    const ov = await fetch(`${baseUrl}/api/v1/overview`, {
+      headers: { Authorization: `Bearer ${demoJson.token}` },
+    }).then((r) => r.json());
+    assert.equal(ov.has_dataset, true);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });

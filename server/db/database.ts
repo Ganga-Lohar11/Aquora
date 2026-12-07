@@ -1,6 +1,17 @@
-import { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
 import path from 'node:path';
+import { createRequire } from 'node:module';
+
+export interface SqlStatement {
+  get(...params: unknown[]): unknown;
+  all(...params: unknown[]): unknown[];
+  run(...params: unknown[]): { lastInsertRowid: number | bigint; changes: number };
+}
+
+export interface SqliteDb {
+  exec(sql: string): void;
+  prepare(sql: string): SqlStatement;
+}
 
 export interface UserRow {
   id: number;
@@ -41,7 +52,7 @@ export interface DatasetRow {
   updated_at: string;
 }
 
-let dbInstance: DatabaseSync | null = null;
+let dbInstance: SqliteDb | null = null;
 
 export function getBaseDataDir(baseDir?: string): string {
   if (baseDir) return path.resolve(baseDir, 'data');
@@ -66,19 +77,92 @@ export function getDataDirs(baseDir?: string) {
   return { dataDir, uploadsDir, cleanedDir, samplesDir };
 }
 
-export function initDatabase(dbPath?: string): DatabaseSync {
-  if (dbInstance && !dbPath) {
-    return dbInstance;
+function loadNodeSqliteSync(): { DatabaseSync: new (path: string) => SqliteDb } | null {
+  try {
+    const req = createRequire(import.meta.url);
+    return req('node:sqlite') as { DatabaseSync: new (path: string) => SqliteDb };
+  } catch {
+    return null;
   }
-  const resolvedPath = dbPath ?? path.join(getBaseDataDir(), 'aquora.db');
-  if (resolvedPath !== ':memory:') {
-    const dir = path.dirname(resolvedPath);
-    if (!fs.existsSync(dir)) {
-      fs.mkdirSync(dir, { recursive: true });
-    }
+}
+
+export async function createSqlJsDatabase(resolvedPath: string): Promise<SqliteDb> {
+  const mod = (await import('sql.js/dist/sql-wasm-inline.js')) as {
+    default?: () => Promise<{ Database: new (data?: ArrayLike<number>) => any }>;
+  };
+  const initFn = (mod.default ?? mod) as () => Promise<{ Database: new (data?: ArrayLike<number>) => any }>;
+  const SQL = await initFn();
+
+  let rawDb: any;
+  if (resolvedPath !== ':memory:' && fs.existsSync(resolvedPath)) {
+    rawDb = new SQL.Database(fs.readFileSync(resolvedPath));
+  } else {
+    rawDb = new SQL.Database();
   }
 
-  const db = new DatabaseSync(resolvedPath);
+  const persist = () => {
+    if (resolvedPath === ':memory:') return;
+    const data = rawDb.export();
+    fs.writeFileSync(resolvedPath, Buffer.from(data));
+  };
+
+  const normalizeBind = (params: unknown[]) =>
+    params.map((p) => (p === undefined ? null : (p as number | string | Uint8Array | null)));
+
+  return {
+    exec(sql: string) {
+      rawDb.exec(sql);
+      if (/create|alter|drop|insert|update|delete/i.test(sql)) {
+        persist();
+      }
+    },
+    prepare(sql: string): SqlStatement {
+      return {
+        get(...params: unknown[]) {
+          const stmt = rawDb.prepare(sql);
+          try {
+            if (params.length > 0) stmt.bind(normalizeBind(params));
+            if (!stmt.step()) return undefined;
+            return stmt.getAsObject();
+          } finally {
+            stmt.free();
+          }
+        },
+        all(...params: unknown[]) {
+          const stmt = rawDb.prepare(sql);
+          const rows: unknown[] = [];
+          try {
+            if (params.length > 0) stmt.bind(normalizeBind(params));
+            while (stmt.step()) {
+              rows.push(stmt.getAsObject());
+            }
+            return rows;
+          } finally {
+            stmt.free();
+          }
+        },
+        run(...params: unknown[]) {
+          const stmt = rawDb.prepare(sql);
+          try {
+            if (params.length > 0) stmt.bind(normalizeBind(params));
+            while (stmt.step()) {
+              // drain statement
+            }
+          } finally {
+            stmt.free();
+          }
+          const changes = Number(rawDb.getRowsModified?.() ?? 0);
+          const idRes = rawDb.exec('SELECT last_insert_rowid() AS id');
+          const lastInsertRowid = Number(idRes?.[0]?.values?.[0]?.[0] ?? 0);
+          persist();
+          return { lastInsertRowid, changes };
+        },
+      };
+    },
+  };
+}
+
+export function applySchemaAndMigrations(db: SqliteDb) {
   db.exec('PRAGMA foreign_keys = ON;');
   db.exec('PRAGMA journal_mode = WAL;');
 
@@ -354,6 +438,26 @@ export function initDatabase(dbPath?: string): DatabaseSync {
   if (!allocCols.some((c) => c.name === 'explanation')) {
     db.exec(`ALTER TABLE allocation_scenarios ADD COLUMN explanation TEXT NOT NULL DEFAULT '';`);
   }
+}
+
+export function initDatabase(dbPath?: string): SqliteDb {
+  if (dbInstance && !dbPath) {
+    return dbInstance;
+  }
+  const resolvedPath = dbPath ?? path.join(getBaseDataDir(), 'aquora.db');
+  if (resolvedPath !== ':memory:') {
+    const dir = path.dirname(resolvedPath);
+    if (!fs.existsSync(dir)) {
+      fs.mkdirSync(dir, { recursive: true });
+    }
+  }
+
+  const mod = loadNodeSqliteSync();
+  if (!mod) {
+    throw new Error('Synchronous node:sqlite is not available in this runtime; use initDatabaseAsync().');
+  }
+  const db = new mod.DatabaseSync(resolvedPath);
+  applySchemaAndMigrations(db);
 
   if (!dbPath) {
     dbInstance = db;
@@ -361,6 +465,33 @@ export function initDatabase(dbPath?: string): DatabaseSync {
   return db;
 }
 
-export function getDb(): DatabaseSync {
+export async function initDatabaseAsync(dbPath?: string): Promise<SqliteDb> {
+  if (dbInstance && !dbPath) {
+    return dbInstance;
+  }
+  const resolvedPath = dbPath ?? path.join(getBaseDataDir(), 'aquora.db');
+  if (resolvedPath !== ':memory:') {
+    const dir = path.dirname(resolvedPath);
+    if (!fs.existsSync(dir)) {
+      fs.mkdirSync(dir, { recursive: true });
+    }
+  }
+
+  let db: SqliteDb;
+  try {
+    const mod = await import('node:sqlite');
+    db = new mod.DatabaseSync(resolvedPath) as unknown as SqliteDb;
+  } catch {
+    db = await createSqlJsDatabase(resolvedPath);
+  }
+  applySchemaAndMigrations(db);
+
+  if (!dbPath) {
+    dbInstance = db;
+  }
+  return db;
+}
+
+export function getDb(): SqliteDb {
   return dbInstance ?? initDatabase();
 }

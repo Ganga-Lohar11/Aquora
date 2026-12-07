@@ -1,6 +1,5 @@
 import { GoogleGenAI } from '@google/genai';
-import type { DatabaseSync } from 'node:sqlite';
-import type { DatasetRow, UserRow } from '../db/database.ts';
+import type { DatasetRow, SqliteDb, UserRow } from '../db/database.ts';
 import type { DatasetCapabilities, DatasetSuitabilityReport, DataQualityReport } from './dataPipeline.ts';
 
 export interface GroundedContext {
@@ -70,7 +69,7 @@ export interface GroundedContext {
   }>;
 }
 
-export function gatherGroundedContext(db: DatabaseSync, user: UserRow, dataset: DatasetRow): GroundedContext {
+export function gatherGroundedContext(db: SqliteDb, user: UserRow, dataset: DatasetRow): GroundedContext {
   const suitability = JSON.parse(dataset.suitability_json || '{}') as DatasetSuitabilityReport;
   const capabilities = JSON.parse(dataset.capabilities_json || '{}') as DatasetCapabilities;
   const quality = JSON.parse(dataset.quality_report_json || '{}') as DataQualityReport;
@@ -291,7 +290,7 @@ export function answerDeterministically(question: string, ctx: GroundedContext):
 }
 
 export async function queryGroundedAssistant(
-  db: DatabaseSync,
+  db: SqliteDb,
   user: UserRow,
   dataset: DatasetRow,
   question: string,
