@@ -79,8 +79,18 @@ export function getDataDirs(baseDir?: string) {
 
 function loadNodeSqliteSync(): { DatabaseSync: new (path: string) => SqliteDb } | null {
   try {
-    const req = createRequire(import.meta.url);
-    return req('node:sqlite') as { DatabaseSync: new (path: string) => SqliteDb };
+    const getter = (process as unknown as { getBuiltinModule?: (id: string) => unknown }).getBuiltinModule;
+    if (typeof getter === 'function') {
+      const mod = getter('node:sqlite') as { DatabaseSync?: new (path: string) => SqliteDb } | undefined;
+      if (mod?.DatabaseSync) {
+        return mod as { DatabaseSync: new (path: string) => SqliteDb };
+      }
+    }
+    if (typeof import.meta !== 'undefined' && typeof import.meta.url === 'string' && import.meta.url) {
+      const req = createRequire(import.meta.url);
+      return req('node:sqlite') as { DatabaseSync: new (path: string) => SqliteDb };
+    }
+    return null;
   } catch {
     return null;
   }
@@ -479,8 +489,13 @@ export async function initDatabaseAsync(dbPath?: string): Promise<SqliteDb> {
 
   let db: SqliteDb;
   try {
-    const mod = await import('node:sqlite');
-    db = new mod.DatabaseSync(resolvedPath) as unknown as SqliteDb;
+    const syncMod = loadNodeSqliteSync();
+    if (syncMod) {
+      db = new syncMod.DatabaseSync(resolvedPath);
+    } else {
+      const mod = await import('node:sqlite');
+      db = new mod.DatabaseSync(resolvedPath) as unknown as SqliteDb;
+    }
   } catch {
     db = await createSqlJsDatabase(resolvedPath);
   }

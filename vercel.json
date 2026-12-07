@@ -3,9 +3,9 @@
   "buildCommand": "npm run build",
   "outputDirectory": "dist",
   "functions": {
-    "api/index.mjs": {
+    "api/index.cjs": {
       "includeFiles": "public/assets/**",
-      "maxDuration": 60
+      "maxDuration": 30
     }
   },
   "rewrites": [
