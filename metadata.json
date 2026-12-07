@@ -1,0 +1,6 @@
+{
+  "name": "AQUORA",
+  "description": "Intelligent Water Demand Forecasting, Shortage Prediction & Water Distribution Decision Support Platform",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
